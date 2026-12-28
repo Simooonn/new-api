@@ -4,6 +4,7 @@ WORKDIR /build/web
 COPY web/package.json web/bun.lock ./
 RUN bun install --frozen-lockfile
 COPY ./web ./
+COPY ./pkg/billingexpr/holiday-cn.json /build/pkg/billingexpr/holiday-cn.json
 COPY ./VERSION /build/VERSION
 ARG VITE_UPDATE_REPOSITORY=
 RUN DISABLE_ESLINT_PLUGIN='true' VITE_REACT_APP_VERSION=$(cat /build/VERSION) VITE_UPDATE_REPOSITORY="$VITE_UPDATE_REPOSITORY" bun run build
