@@ -218,6 +218,18 @@ var accessTokenRouteRules = map[string]accessTokenRouteRule{
 	// router/authz-router.go
 	"GET /api/authz/catalog": accessTokenScopeRule("user:read"),
 
+	// router/ace-pay-router.go
+	"GET /api/ace-pay/info":                             accessTokenScopeRule("wallet:read"),
+	"POST /api/ace-pay/crypto/orders":                   accessTokenScopeRule("wallet:write"),
+	"GET /api/ace-pay/crypto/orders":                    accessTokenScopeRule("wallet:read"),
+	"GET /api/ace-pay/crypto/orders/:trade_no":          accessTokenScopeRule("wallet:read"),
+	"POST /api/ace-pay/crypto/orders/:trade_no/cancel":  accessTokenScopeRule("wallet:write"),
+	"GET /api/ace-pay/admin/config":                     accessTokenScopeRule("option:read"),
+	"PUT /api/ace-pay/admin/config":                     accessTokenScopeRule("option:write"),
+	"GET /api/ace-pay/admin/orders":                     accessTokenScopeRule("billing:read"),
+	"POST /api/ace-pay/admin/orders/:trade_no/complete": accessTokenScopeRule("billing:write"),
+	"POST /api/ace-pay/admin/cny/redemptions":           accessTokenScopeRule("redemption:write"),
+
 	// router/api-router.go: /api/token
 	"GET /api/token/":            accessTokenScopeRule("api_key:read"),
 	"GET /api/token/search":      accessTokenScopeRule("api_key:read"),

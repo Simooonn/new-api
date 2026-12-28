@@ -16,13 +16,21 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
+import { ChevronDown } from 'lucide-react'
 import { useState, useEffect, useCallback, useMemo, useRef } from 'react'
 import { useTranslation } from 'react-i18next'
 
 import { SectionPageLayout } from '@/components/layout'
+import {
+  Collapsible,
+  CollapsibleContent,
+  CollapsibleTrigger,
+} from '@/components/ui/collapsible'
+import { AcePayRechargeCard, useAcePayInfo } from '@/features/ace-pay'
 import { useStatus } from '@/hooks/use-status'
 import { useSystemConfig } from '@/hooks/use-system-config'
 import { getSelf } from '@/lib/api'
+import { cn } from '@/lib/utils'
 
 import { AffiliateRewardsCard } from './components/affiliate-rewards-card'
 import { BillingHistoryDialog } from './components/dialogs/billing-history-dialog'
@@ -80,10 +88,15 @@ export function Wallet(props: WalletProps) {
   const [selectedCreemProduct, setSelectedCreemProduct] =
     useState<CreemProduct | null>(null)
   const [showSubscriptionPanel, setShowSubscriptionPanel] = useState(true)
+  const [legacyTopupOpen, setLegacyTopupOpen] = useState(false)
 
   const { status } = useStatus()
   const { currency } = useSystemConfig()
   const { topupInfo, presetAmounts, loading: topupLoading } = useTopupInfo()
+  const { data: acePayInfo } = useAcePayInfo()
+  const showAcePay = Boolean(
+    acePayInfo?.enabled && acePayInfo.compliance_confirmed
+  )
 
   // Calculate effective exchange rate - when display type is USD, use rate of 1
   const effectiveUsdExchangeRate = useMemo(() => {
@@ -293,37 +306,97 @@ export function Wallet(props: WalletProps) {
                   : 'grid gap-4'
               }
             >
-              <div id='wallet-add-funds' className='scroll-mt-4'>
-                <RechargeFormCard
-                  topupInfo={topupInfo}
-                  presetAmounts={presetAmounts}
-                  selectedPreset={selectedPreset}
-                  onSelectPreset={handleSelectPreset}
-                  topupAmount={topupAmount}
-                  onTopupAmountChange={handleTopupAmountChange}
-                  paymentAmount={paymentAmount}
-                  calculating={calculating}
-                  onPaymentMethodSelect={handlePaymentMethodSelect}
-                  paymentLoading={paymentLoading}
-                  redemptionCode={redemptionCode}
-                  onRedemptionCodeChange={setRedemptionCode}
-                  onRedeem={handleRedeem}
-                  redeeming={redeeming}
-                  topupLink={topupInfo?.topup_link}
-                  loading={topupLoading}
-                  priceRatio={(status?.price as number) || 1}
-                  usdExchangeRate={effectiveUsdExchangeRate}
-                  onOpenBilling={() => setBillingDialogOpen(true)}
-                  creemProducts={topupInfo?.creem_products}
-                  enableCreemTopup={topupInfo?.enable_creem_topup}
-                  onCreemProductSelect={handleCreemProductSelect}
-                  enableWaffoTopup={topupInfo?.enable_waffo_topup}
-                  waffoPayMethods={topupInfo?.waffo_pay_methods}
-                  onWaffoMethodSelect={handleWaffoMethodSelect}
-                  enableWaffoPancakeTopup={
-                    topupInfo?.enable_waffo_pancake_topup
-                  }
-                />
+              <div id='wallet-add-funds' className='scroll-mt-4 space-y-4'>
+                {showAcePay && acePayInfo ? (
+                  <>
+                    <AcePayRechargeCard
+                      info={acePayInfo}
+                      onRechargeSuccess={() => void fetchUser()}
+                      onOpenBilling={() => setBillingDialogOpen(true)}
+                    />
+                    {acePayInfo.keep_legacy_topup ? (
+                      <Collapsible
+                        open={legacyTopupOpen}
+                        onOpenChange={setLegacyTopupOpen}
+                        className='bg-card rounded-xl border'
+                      >
+                        <CollapsibleTrigger className='text-muted-foreground hover:text-foreground flex w-full items-center justify-between px-4 py-3 text-left text-sm font-medium transition-colors sm:px-5'>
+                          <span>{t('Other Online Payment Methods')}</span>
+                          <ChevronDown
+                            className={cn(
+                              'size-4 shrink-0 transition-transform',
+                              legacyTopupOpen && 'rotate-180'
+                            )}
+                            aria-hidden='true'
+                          />
+                        </CollapsibleTrigger>
+                        <CollapsibleContent className='border-t p-3 sm:p-4'>
+                          <RechargeFormCard
+                            topupInfo={topupInfo}
+                            presetAmounts={presetAmounts}
+                            selectedPreset={selectedPreset}
+                            onSelectPreset={handleSelectPreset}
+                            topupAmount={topupAmount}
+                            onTopupAmountChange={handleTopupAmountChange}
+                            paymentAmount={paymentAmount}
+                            calculating={calculating}
+                            onPaymentMethodSelect={handlePaymentMethodSelect}
+                            paymentLoading={paymentLoading}
+                            redemptionCode={redemptionCode}
+                            onRedemptionCodeChange={setRedemptionCode}
+                            onRedeem={handleRedeem}
+                            redeeming={redeeming}
+                            topupLink={topupInfo?.topup_link}
+                            loading={topupLoading}
+                            priceRatio={(status?.price as number) || 1}
+                            usdExchangeRate={effectiveUsdExchangeRate}
+                            onOpenBilling={() => setBillingDialogOpen(true)}
+                            creemProducts={topupInfo?.creem_products}
+                            enableCreemTopup={topupInfo?.enable_creem_topup}
+                            onCreemProductSelect={handleCreemProductSelect}
+                            enableWaffoTopup={topupInfo?.enable_waffo_topup}
+                            waffoPayMethods={topupInfo?.waffo_pay_methods}
+                            onWaffoMethodSelect={handleWaffoMethodSelect}
+                            enableWaffoPancakeTopup={
+                              topupInfo?.enable_waffo_pancake_topup
+                            }
+                          />
+                        </CollapsibleContent>
+                      </Collapsible>
+                    ) : null}
+                  </>
+                ) : (
+                  <RechargeFormCard
+                    topupInfo={topupInfo}
+                    presetAmounts={presetAmounts}
+                    selectedPreset={selectedPreset}
+                    onSelectPreset={handleSelectPreset}
+                    topupAmount={topupAmount}
+                    onTopupAmountChange={handleTopupAmountChange}
+                    paymentAmount={paymentAmount}
+                    calculating={calculating}
+                    onPaymentMethodSelect={handlePaymentMethodSelect}
+                    paymentLoading={paymentLoading}
+                    redemptionCode={redemptionCode}
+                    onRedemptionCodeChange={setRedemptionCode}
+                    onRedeem={handleRedeem}
+                    redeeming={redeeming}
+                    topupLink={topupInfo?.topup_link}
+                    loading={topupLoading}
+                    priceRatio={(status?.price as number) || 1}
+                    usdExchangeRate={effectiveUsdExchangeRate}
+                    onOpenBilling={() => setBillingDialogOpen(true)}
+                    creemProducts={topupInfo?.creem_products}
+                    enableCreemTopup={topupInfo?.enable_creem_topup}
+                    onCreemProductSelect={handleCreemProductSelect}
+                    enableWaffoTopup={topupInfo?.enable_waffo_topup}
+                    waffoPayMethods={topupInfo?.waffo_pay_methods}
+                    onWaffoMethodSelect={handleWaffoMethodSelect}
+                    enableWaffoPancakeTopup={
+                      topupInfo?.enable_waffo_pancake_topup
+                    }
+                  />
+                )}
               </div>
 
               <SubscriptionPlansCard

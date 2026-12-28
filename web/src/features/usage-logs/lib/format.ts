@@ -566,6 +566,9 @@ const AUDIT_TEMPLATES: Record<string, string> = {
   'subscription.bind': 'Bound a subscription',
   'subscription.user_quota_reset':
     'Administrator reset the quota of subscription plan {{plan_title}} (ID: {{plan_id}})',
+  // AcePay
+  'ace_pay.order.complete':
+    'Manually completed AcePay order {{trade_no}} ({{pay_amount}} {{token}} on {{chain}})',
   // Logs
   'log.clear': 'Cleared historical logs',
   'log.cleanup_start': 'Log cleanup task started.',
