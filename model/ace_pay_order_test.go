@@ -13,6 +13,7 @@ import (
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/setting/operation_setting"
 	"github.com/glebarez/sqlite"
+	"github.com/shopspring/decimal"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"gorm.io/driver/mysql"
@@ -226,8 +227,15 @@ func TestAcePayOrderDatabaseMatrix(t *testing.T) {
 
 func TestAcePayPrecisionAndQuoteConversion(t *testing.T) {
 	setupAcePayTestFixture(t)
+	require.Equal(t, 999, AcePayTailMaxSeq)
+
 	_, _, _, _, _, err := ComputeAcePayOrderQuote(math.MaxInt64, 1, "1", true)
 	require.Error(t, err, "micro-unit conversion must reject int64 overflow")
+
+	for _, invalidTail := range []int{-1, 0, 1000, 3130, 9999} {
+		_, _, _, _, _, err = ComputeAcePayOrderQuote(10, invalidTail, "1", true)
+		require.Error(t, err, "tailSeq=%d must be rejected when tail range is 1..999", invalidTail)
+	}
 
 	testCases := []struct {
 		name             string
@@ -256,15 +264,15 @@ func TestAcePayPrecisionAndQuoteConversion(t *testing.T) {
 			wantQuota:        5_006_400,
 		},
 		{
-			name:             "BSC 18 decimals exact big.Int raw amount without tail credit",
+			name:             "BSC 18 decimals exact big.Int raw amount at max tail 0.0999 without tail credit",
 			baseUnits:        10000,
-			tailSeq:          9999,
+			tailSeq:          999,
 			rate:             "0.995",
 			creditTail:       false,
 			decimals:         18,
-			wantPayAmount:    "10000.9999",
-			wantPayMicro:     10_000_999_900,
-			wantRawAmount:    "10000999900000000000000",
+			wantPayAmount:    "10000.0999",
+			wantPayMicro:     10_000_099_900,
+			wantRawAmount:    "10000099900000000000000",
 			wantEstimatedUSD: "9950.0000",
 			wantQuota:        4_975_000_000,
 		},
@@ -285,6 +293,180 @@ func TestAcePayPrecisionAndQuoteConversion(t *testing.T) {
 			assert.Equal(t, tc.wantRawAmount, raw)
 		})
 	}
+}
+
+func TestAcePayTailStepPermutationAndLegacyOrderCompatibility(t *testing.T) {
+	setupAcePayTestFixture(t)
+
+	// 1) Verify acePayTailStepPrime is coprime with AcePayTailMaxSeq (999) so probing visits 1..999 bijectively.
+	for _, startOffset := range []int{0, 1, 27, 37, 512, AcePayTailMaxSeq - 1} {
+		seen := make([]bool, AcePayTailMaxSeq+1)
+		for i := range AcePayTailMaxSeq {
+			candidate := ((startOffset + i*acePayTailStepPrime) % AcePayTailMaxSeq) + 1
+			require.GreaterOrEqual(t, candidate, 1)
+			require.LessOrEqual(t, candidate, AcePayTailMaxSeq)
+			require.False(t, seen[candidate], "duplicate candidate %d at step %d (offset=%d)", candidate, i, startOffset)
+			seen[candidate] = true
+		}
+		for seq := 1; seq <= AcePayTailMaxSeq; seq++ {
+			require.True(t, seen[seq], "missing tail sequence %d (offset=%d)", seq, startOffset)
+		}
+	}
+
+	// 2) Sample order creation across varied offsets and assert PayAmount is strictly in (base, base + 0.1000).
+	const now = int64(1_700_100_000)
+	const ethAddr = "0x4444444444444444444444444444444444444444"
+	const usdcContract = "0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48"
+	pointOne := decimal.RequireFromString("0.1")
+
+	sampleOffsets := []int{0, 7, 36, 99, 250, 500, 732, 888, 998}
+	for idx, offset := range sampleOffsets {
+		u := createAcePayTestUser(t, 6000+idx, fmt.Sprintf("tail_bound_user_%d", idx), 0)
+		acePayTailOffsetFunc = func() int { return offset }
+		for _, baseUnits := range []int64{1, 10} {
+			ord, err := CreateAcePayCryptoOrder(CreateAcePayOrderParams{
+				UserId:             u.Id,
+				Chain:              "ETH",
+				ChainName:          "Ethereum",
+				Token:              "USDC",
+				TokenContract:      usdcContract,
+				TokenDecimals:      6,
+				ToAddress:          ethAddr,
+				BaseUnits:          baseUnits,
+				ExchangeRate:       "1",
+				CreditTail:         true,
+				OrderExpireSeconds: 600,
+				Now:                now,
+			})
+			require.NoError(t, err)
+			assert.GreaterOrEqual(t, ord.TailSeq, 1)
+			assert.LessOrEqual(t, ord.TailSeq, 999)
+			assert.Len(t, ord.TailSuffix, 4)
+			assert.True(t, strings.HasPrefix(ord.TailSuffix, "0"), "first decimal digit must be 0, got suffix %s", ord.TailSuffix)
+
+			payDec, err := decimal.NewFromString(ord.PayAmount)
+			require.NoError(t, err)
+			baseDec := decimal.NewFromInt(baseUnits)
+			assert.True(t, payDec.GreaterThan(baseDec), "pay_amount %s must exceed base %d", ord.PayAmount, baseUnits)
+			assert.True(t, payDec.LessThan(baseDec.Add(pointOne)), "pay_amount %s must be < %s", ord.PayAmount, baseDec.Add(pointOne).StringFixed(4))
+		}
+	}
+
+	// 3) Backward compatibility: historical orders created before the <0.1000 cap (e.g. TailSeq=3130 -> 10.3130)
+	// must continue to query, cancel, manual-complete, expire, and on-chain settle without error.
+	legacyUser := createAcePayTestUser(t, 6100, "legacy_tail_user", 1_000)
+	insertLegacy3130Order := func(tradeNo, toAddress string, createdAt, expiresAt int64) *AcePayOrder {
+		const legacyTail = 3130
+		ord := &AcePayOrder{
+			TradeNo:        tradeNo,
+			UserId:         legacyUser.Id,
+			Username:       legacyUser.Username,
+			Status:         AcePayOrderStatusPending,
+			Token:          "USDC",
+			Chain:          "ETH",
+			ChainName:      "Ethereum",
+			TokenContract:  usdcContract,
+			TokenDecimals:  6,
+			ToAddress:      toAddress,
+			BaseUnits:      10,
+			BaseAmount:     "10",
+			TailSeq:        legacyTail,
+			TailSuffix:     "3130",
+			PayAmountMicro: 10_313_000,
+			PayAmount:      "10.3130",
+			PayAmountRaw:   "10313000",
+			ExchangeRate:   "1",
+			CreditTail:     1,
+			EstimatedUSD:   "10.3130",
+			CreditQuota:    5_156_500,
+			CreatedAt:      createdAt,
+			ExpiresAt:      expiresAt,
+			UpdatedAt:      createdAt,
+		}
+		require.NoError(t, DB.Create(ord).Error)
+		slot := &AcePayTailSlot{
+			SlotKey:     acePaySlotKey("ETH", "USDC", toAddress, 10, legacyTail),
+			Chain:       "ETH",
+			Token:       "USDC",
+			ToAddress:   toAddress,
+			BaseUnits:   10,
+			TailSeq:     legacyTail,
+			TradeNo:     tradeNo,
+			LockedUntil: expiresAt + AcePayLateGraceSeconds,
+			UpdatedAt:   createdAt,
+		}
+		require.NoError(t, DB.Create(slot).Error)
+		return ord
+	}
+
+	realNow := common.GetTimestamp()
+
+	// 3a) Read + Cancel + ManualComplete on legacy TailSeq=3130 order.
+	legacyCancelAddr := "0x5555555555555555555555555555555555555555"
+	legacyCancelOrd := insertLegacy3130Order("AP_LEGACY_3130_CANCEL", legacyCancelAddr, realNow-30, realNow+600)
+
+	loadedLegacy, err := GetUserAcePayOrderByTradeNo(legacyUser.Id, legacyCancelOrd.TradeNo)
+	require.NoError(t, err)
+	assert.Equal(t, AcePayOrderStatusPending, loadedLegacy.Status)
+	assert.Equal(t, "10.3130", loadedLegacy.PayAmount)
+	assert.Equal(t, "3130", loadedLegacy.TailSuffix)
+
+	cancelledLegacy, err := CancelAcePayOrder(legacyUser.Id, legacyCancelOrd.TradeNo)
+	require.NoError(t, err)
+	assert.Equal(t, AcePayOrderStatusCancelled, cancelledLegacy.Status)
+
+	var unlockedSlot AcePayTailSlot
+	require.NoError(t, DB.Where("slot_key = ?", acePaySlotKey("ETH", "USDC", legacyCancelAddr, 10, 3130)).First(&unlockedSlot).Error)
+	assert.Equal(t, int64(0), unlockedSlot.LockedUntil)
+
+	manualLegacy, err := ManualCompleteAcePayOrder(
+		legacyCancelOrd.TradeNo,
+		"0xdddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+		"legacy 10.3130 manual completion",
+		"127.0.0.1",
+	)
+	require.NoError(t, err)
+	assert.Equal(t, AcePayOrderStatusManual, manualLegacy.Status)
+
+	// 3b) Expire + On-chain grace-period settlement on legacy TailSeq=3130 order.
+	legacySettleAddr := "0x6666666666666666666666666666666666666666"
+	legacySettleOrd := insertLegacy3130Order("AP_LEGACY_3130_SETTLE", legacySettleAddr, realNow-700, realNow-50)
+
+	expiredRows, err := ExpireStaleAcePayOrders(realNow)
+	require.NoError(t, err)
+	assert.GreaterOrEqual(t, expiredRows, int64(1))
+
+	matchable, err := ListMatchableAcePayOrders("ETH", realNow)
+	require.NoError(t, err)
+	foundLegacyMatchable := false
+	for _, m := range matchable {
+		if m.TradeNo == legacySettleOrd.TradeNo {
+			foundLegacyMatchable = true
+			break
+		}
+	}
+	assert.True(t, foundLegacyMatchable, "expired legacy TailSeq=3130 order within grace window must remain matchable")
+
+	const legacyChainTx = "0xeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
+	matched, alreadyDone, err := SettleAcePayChainTransfer(AcePayChainTransfer{
+		Chain:       "ETH",
+		Token:       "USDC",
+		Contract:    usdcContract,
+		ToAddress:   legacySettleAddr,
+		FromAddress: "0x7777777777777777777777777777777777777777",
+		AmountRaw:   legacySettleOrd.PayAmountRaw,
+		TxHash:      legacyChainTx,
+		EventKey:    legacyChainTx + "#0",
+		BlockNumber: 88888,
+		BlockTime:   realNow - 10,
+	})
+	require.NoError(t, err)
+	assert.True(t, matched)
+	assert.False(t, alreadyDone)
+
+	var reloadedLegacyUser User
+	require.NoError(t, DB.First(&reloadedLegacyUser, legacyUser.Id).Error)
+	assert.Equal(t, 1_000+legacyCancelOrd.CreditQuota+legacySettleOrd.CreditQuota, reloadedLegacyUser.Quota)
 }
 
 func TestAcePayConcurrentTailAllocationNoCollisionAndSlotReuse(t *testing.T) {

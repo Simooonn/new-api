@@ -31,8 +31,8 @@ const (
 	AcePayLateGraceSeconds        = int64(300)
 	AcePayCreateClockSkewSeconds  = int64(60)
 	AcePayMaxPendingOrdersPerUser = 3
-	AcePayTailMaxSeq              = 9999
-	acePayTailStepPrime           = 7919 // coprime with 9999 (3^2 * 11 * 101)
+	AcePayTailMaxSeq              = 999 // 0.0001 .. 0.0999 (< 0.1000)
+	acePayTailStepPrime           = 733 // prime, coprime with 999 (3^3 * 37)
 
 	AcePayCNYRedemptionMaxAmount = 1_000_000
 	AcePayCNYRedemptionMaxCount  = 5_000
@@ -262,7 +262,7 @@ func CreateAcePayCryptoOrder(params CreateAcePayOrderParams) (*AcePayOrder, erro
 		expireSeconds = 1800
 	}
 
-	// Pre-check worst-case quota (tail=9999 when creditTail is true) before opening a write tx.
+	// Pre-check worst-case quota (tail=AcePayTailMaxSeq when creditTail is true) before opening a write tx.
 	maxTailForCheck := 1
 	if params.CreditTail {
 		maxTailForCheck = AcePayTailMaxSeq
@@ -281,7 +281,7 @@ func CreateAcePayCryptoOrder(params CreateAcePayOrderParams) (*AcePayOrder, erro
 	}
 	expiresAt := now + int64(expireSeconds)
 	lockedUntil := expiresAt + AcePayLateGraceSeconds
-	startOffset := acePayTailOffsetFunc()
+	startOffset := ((acePayTailOffsetFunc() % AcePayTailMaxSeq) + AcePayTailMaxSeq) % AcePayTailMaxSeq
 
 	var created *AcePayOrder
 	for attempt := range 6 {
